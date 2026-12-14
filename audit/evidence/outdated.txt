@@ -1,1 +1,3 @@
-All dependencies are up to date, yay!
+Name  Project  Compat  Latest  Kind    Platform
+----  -------  ------  ------  ----    --------
+ureq  3.5.2    3.6.0   3.6.0   Normal  ---
