@@ -355,3 +355,112 @@ fn discovery_falls_back_without_a_challenge() {
         |(method, path, _)| method == "GET" && path == "/.well-known/oauth-protected-resource"
     ));
 }
+
+/// A server whose 401 announces `announced` and whose only resource metadata is
+/// at `published`.
+fn server_publishing(announced: Option<&'static str>, published: &'static str) -> TestServer {
+    start_server(move |method, path, base| match (method, path) {
+        ("POST", "/mcp/gitlab") => (
+            401,
+            "open https://gateway.example/consent first".to_string(),
+            announced
+                .map(|path| {
+                    (
+                        "WWW-Authenticate".to_string(),
+                        format!("Bearer resource_metadata=\"{base}{path}\""),
+                    )
+                })
+                .into_iter()
+                .collect(),
+        ),
+        ("GET", path) if path == published => (
+            200,
+            format!(r#"{{"resource":"{base}/mcp/gitlab","authorization_servers":["{base}"]}}"#),
+            vec![],
+        ),
+        ("GET", "/.well-known/oauth-authorization-server") => (
+            200,
+            format!(
+                r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register"}}"#
+            ),
+            vec![],
+        ),
+        ("POST", "/register") => (200, r#"{"client_id":"c"}"#.to_string(), vec![]),
+        _ => (404, "{}".to_string(), vec![]),
+    })
+}
+
+fn resource_metadata_requests(server: &TestServer) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .map(|(_, path, _)| path)
+        .filter(|path| path == "/announced" || path.contains("oauth-protected-resource"))
+        .collect()
+}
+
+const SUFFIXED: &str = "/.well-known/oauth-protected-resource/mcp/gitlab";
+const ROOT: &str = "/.well-known/oauth-protected-resource";
+
+#[test]
+fn a_missing_announced_document_falls_back_to_the_suffixed_then_the_root_url() {
+    for (published, tried) in [
+        ("/announced", vec!["/announced"]),
+        (SUFFIXED, vec!["/announced", SUFFIXED]),
+        (ROOT, vec!["/announced", SUFFIXED, ROOT]),
+    ] {
+        let server = server_publishing(Some("/announced"), published);
+        let mcp_server = http_server("gateway", &format!("{}/mcp/gitlab", server.base));
+        begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap();
+        assert_eq!(resource_metadata_requests(&server), tried);
+    }
+}
+
+#[test]
+fn a_gateway_without_metadata_reports_the_urls_tried_and_its_401() {
+    let server = server_publishing(None, "/nowhere");
+    let base = &server.base;
+    let mcp_server = http_server("gateway", &format!("{base}/mcp/gitlab"));
+    let error = begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "mcp oauth: no usable resource metadata \
+             ({base}{SUFFIXED}: metadata endpoint returned 404 Not Found; \
+             {base}{ROOT}: metadata endpoint returned 404 Not Found); \
+             the server's 401 said: body: open https://gateway.example/consent first"
+        )
+    );
+}
+
+#[test]
+fn a_bare_401_without_metadata_says_so_and_invents_no_url() {
+    let server = start_server(|method, _, _| match method {
+        "POST" => (401, String::new(), vec![]),
+        _ => (404, String::new(), vec![]),
+    });
+    let url = format!("{}/mcp?key=hunter2", server.base);
+    let error = begin(
+        &http_server("gateway", &url),
+        "http://127.0.0.1:1/callback",
+        &client_info(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.ends_with("; the server's 401 gave no detail"),
+        "{error}"
+    );
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[test]
+fn a_refusal_other_than_401_is_reported() {
+    let server = start_server(|_, _, _| (400, "unknown route".to_string(), vec![]));
+    let mcp_server = http_server("gateway", &format!("{}/mcp", server.base));
+    let error = begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "mcp gateway: the server did not return a 401 challenge (status 400 Bad Request): body: unknown route"
+    );
+}

@@ -6,7 +6,15 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The server rejected the request as unauthorized.
-    Unauthorized,
+    Unauthorized {
+        /// What the server answered: its `WWW-Authenticate` challenge and the
+        /// start of its body, on one line, bounded, without control characters.
+        /// Empty when the server sent neither.
+        ///
+        /// The server controls this text: show it to a human as plain text,
+        /// never as markup or as instructions to a model.
+        detail: String,
+    },
     /// A transport or protocol failure with a message.
     Failed(String),
 }
@@ -14,7 +22,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unauthorized => write!(f, "mcp http: 401 unauthorized"),
+            Error::Unauthorized { detail } if detail.is_empty() => {
+                f.write_str("mcp http: 401 unauthorized (the server gave no detail)")
+            }
+            Error::Unauthorized { detail } => write!(f, "mcp http: 401 unauthorized: {detail}"),
             Error::Failed(message) => f.write_str(message),
         }
     }

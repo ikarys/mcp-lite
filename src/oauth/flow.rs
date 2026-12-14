@@ -13,12 +13,13 @@ use serde_json::json;
 
 use crate::client::ClientInfo;
 use crate::error::Error;
+use crate::refusal;
 use crate::server::{McpServer, McpTransport};
 
 use super::protocol::{
     AuthServerMetadata, Challenge, McpCredentials, Pkce, Registration, ResourceMetadata,
-    TokenResponse, authorize_url, expires_at, parse_www_authenticate, well_known_as_urls,
-    well_known_resource_url,
+    TokenResponse, authorize_url, expires_at, parse_www_authenticate, resource_metadata_urls,
+    well_known_as_urls,
 };
 
 /// The state needed to finish an authorization-code flow after the browser
@@ -77,22 +78,10 @@ pub fn begin(
         .filter(|url| !url.trim().is_empty())
         .ok_or("mcp http: no url")?;
 
-    let challenge = discover_challenge(server, url, info)?;
-    let resource_metadata_url = challenge
-        .resource_metadata
-        .ok_or("mcp oauth: no resource metadata")?;
-    let resource_metadata = get_json::<ResourceMetadata>(&resource_metadata_url)?;
-    let authorization_server = resource_metadata
-        .authorization_servers
-        .first()
-        .cloned()
-        .ok_or("mcp oauth: no authorization server")?;
-    let as_metadata = get_auth_server_metadata(&authorization_server)?;
-    let registration_endpoint = as_metadata
-        .registration_endpoint
-        .ok_or("this server does not support dynamic client registration")?;
-
-    let registration = register(&registration_endpoint, redirect, info)?;
+    let refused = request_challenge(server, url, info)?;
+    let (resource_metadata, as_metadata, registration) =
+        discover_and_register(&refused.challenge, url, redirect, info)
+            .map_err(|error| with_server_answer(&error, &refused.detail))?;
     let pkce = random_pkce()?;
     let state = random_state()?;
 
@@ -116,7 +105,7 @@ pub fn begin(
     if let Some(resource) = &resource_metadata.resource {
         params.push(("resource", resource));
     }
-    if let Some(scope) = &challenge.scope {
+    if let Some(scope) = &refused.challenge.scope {
         params.push(("scope", scope));
     }
 
@@ -177,11 +166,41 @@ pub fn refresh(credentials: &McpCredentials) -> Result<McpCredentials, Error> {
     Ok(out)
 }
 
-fn discover_challenge(
-    server: &McpServer,
+/// Everything between the 401 and the browser redirect.
+fn discover_and_register(
+    challenge: &Challenge,
     url: &str,
+    redirect: &str,
     info: &ClientInfo,
-) -> Result<Challenge, Error> {
+) -> Result<(ResourceMetadata, AuthServerMetadata, Registration), Error> {
+    let (resource_metadata, issuer) = get_resource_metadata(challenge, url)?;
+    let as_metadata = get_auth_server_metadata(&issuer)?;
+    let registration_endpoint = as_metadata
+        .registration_endpoint
+        .as_deref()
+        .ok_or("this server does not support dynamic client registration")?;
+    let registration = register(registration_endpoint, redirect, info)?;
+    Ok((resource_metadata, as_metadata, registration))
+}
+
+/// A server that cannot be authorized through this flow may say in its 401 what
+/// to do instead, such as a consent page to open.
+fn with_server_answer(error: &Error, detail: &str) -> Error {
+    if detail.is_empty() {
+        format!("{error}; the server's 401 gave no detail").into()
+    } else {
+        format!("{error}; the server's 401 said: {detail}").into()
+    }
+}
+
+/// The server's 401 to an unauthenticated `initialize`.
+struct Refused {
+    challenge: Challenge,
+    /// The bounded text of the reply, as in `Error::Unauthorized`.
+    detail: String,
+}
+
+fn request_challenge(server: &McpServer, url: &str, info: &ClientInfo) -> Result<Refused, Error> {
     let agent = agent();
     let body = json!({
         "jsonrpc": "2.0",
@@ -200,30 +219,52 @@ fn discover_challenge(
         .send_json(&body)
         .map_err(|e| format!("mcp oauth: discovery request failed: {e}"))?;
     let status = response.status();
+    let challenge = parse_www_authenticate(&refusal::challenge_header(response.headers()));
     if status != 401 {
-        return Err(format!(
-            "mcp {}: the server did not return a 401 challenge",
+        let mut message = format!(
+            "mcp {}: the server did not return a 401 challenge (status {status})",
             server.name
-        )
-        .into());
+        );
+        // A success may hold a session or tool data, not a refusal to explain.
+        if !status.is_success() {
+            let detail = refusal::detail(response);
+            if !detail.is_empty() {
+                message = format!("{message}: {detail}");
+            }
+        }
+        return Err(message.into());
     }
-    let header = response
-        .headers()
-        .get("www-authenticate")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let challenge = header
-        .as_deref()
-        .map(parse_www_authenticate)
-        .unwrap_or_default();
-    let resource_metadata = challenge
-        .resource_metadata
-        .or_else(|| well_known_resource_url(url))
-        .ok_or("mcp oauth: no resource metadata")?;
-    Ok(Challenge {
-        resource_metadata: Some(resource_metadata),
-        scope: challenge.scope,
+    Ok(Refused {
+        challenge,
+        detail: refusal::detail(response),
     })
+}
+
+/// The first resource metadata that names an authorization server, with that
+/// server's issuer.
+fn get_resource_metadata(
+    challenge: &Challenge,
+    server_url: &str,
+) -> Result<(ResourceMetadata, String), Error> {
+    let mut failures = Vec::new();
+    for url in resource_metadata_urls(challenge.resource_metadata.as_deref(), server_url) {
+        let failure = match get_json::<ResourceMetadata>(&url) {
+            Ok(metadata) => match metadata.authorization_servers.first().cloned() {
+                Some(issuer) => return Ok((metadata, issuer)),
+                None => "no authorization server".to_string(),
+            },
+            Err(error) => error.to_string(),
+        };
+        // A server URL's query may hold an API key: keep it out of the message.
+        let shown = url.split('?').next().unwrap_or_default();
+        let reason = failure.trim_start_matches("mcp oauth: ");
+        failures.push(refusal::excerpt(&format!("{shown}: {reason}")));
+    }
+    Err(format!(
+        "mcp oauth: no usable resource metadata ({})",
+        failures.join("; ")
+    )
+    .into())
 }
 
 fn get_auth_server_metadata(issuer: &str) -> Result<AuthServerMetadata, Error> {

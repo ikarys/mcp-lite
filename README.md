@@ -7,19 +7,19 @@ A small synchronous Model Context Protocol (MCP) client for Rust. It speaks JSON
 ## Install
 
 ```toml
-mcp-lite = "0.1"
+mcp-lite = "0.2"
 ```
 
 Core only:
 
 ```toml
-mcp-lite = { version = "0.1", default-features = false }
+mcp-lite = { version = "0.2", default-features = false }
 ```
 
 With OAuth:
 
 ```toml
-mcp-lite = { version = "0.1", features = ["oauth"] }
+mcp-lite = { version = "0.2", features = ["oauth"] }
 ```
 
 ## Features
@@ -78,7 +78,7 @@ let text = client.call_tool("echo", serde_json::json!({"text": "hi"})).unwrap();
 
 ## Security
 
-Stdio servers run whatever command is configured, so sandbox them with your own `spawn` function. Tool output is untrusted data, not instructions. With `oauth`, credentials are returned in clear and the caller must store them encrypted.
+Stdio servers run whatever command is configured, so sandbox them with your own `spawn` function. Tool output is untrusted data, not instructions. With `oauth`, credentials are returned in clear and the caller must store them encrypted. `Error::Unauthorized` carries what the server answered to a 401: bounded, but untrusted text to show to a human, not to pass to a model.
 
 ## AI assistance
 
