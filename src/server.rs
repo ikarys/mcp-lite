@@ -16,6 +16,25 @@ pub enum McpTransport {
     Http,
 }
 
+/// The OAuth client a human registered beforehand with the server's
+/// authorization server.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpOauthClient {
+    /// The registered client; without it the client registers itself (dynamic
+    /// client registration).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The registered callback; it replaces the `redirect` the caller passes
+    /// to `oauth::begin`, and the caller must listen on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    /// The space-separated scopes to request; without it, those the server
+    /// announces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
 /// One MCP server as the human configured it on the Settings page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -48,6 +67,10 @@ pub struct McpServer {
     pub cached_tools: Vec<McpTool>,
     /// Per-call timeout in seconds; 0 keeps the client's default (60).
     pub timeout: u64,
+    /// The OAuth client registered beforehand, for http servers; without it
+    /// the client registers itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOauthClient>,
 }
 
 impl Default for McpServer {
@@ -66,6 +89,7 @@ impl Default for McpServer {
             disabled_tools: Vec::new(),
             cached_tools: Vec::new(),
             timeout: 0,
+            oauth: None,
         }
     }
 }
@@ -273,5 +297,62 @@ mod tests {
         let tool: McpTool =
             serde_json::from_value(json!({ "name": "x", "inputSchema": {} })).unwrap();
         assert_eq!(tool.annotations, None);
+    }
+
+    #[test]
+    fn a_server_without_oauth_settings_serializes_as_before() {
+        let server = McpServer {
+            name: "fs".into(),
+            transport: McpTransport::Stdio,
+            command: Some("fs-mcp".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&server).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "args",
+                "authToken",
+                "cachedTools",
+                "command",
+                "disabled",
+                "disabledTools",
+                "env",
+                "headers",
+                "name",
+                "timeout",
+                "transport",
+                "url",
+                "visible",
+            ]
+        );
+    }
+
+    #[test]
+    fn oauth_settings_round_trip_in_camel_case() {
+        let server = McpServer {
+            name: "api".into(),
+            transport: McpTransport::Http,
+            url: Some("https://h/mcp".into()),
+            oauth: Some(McpOauthClient {
+                client_id: Some("client".into()),
+                redirect_uri: Some("http://127.0.0.1:1/callback".into()),
+                scope: Some("files:read files:write".into()),
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&server).unwrap();
+        assert_eq!(json["oauth"]["clientId"], "client");
+        assert_eq!(json["oauth"]["redirectUri"], "http://127.0.0.1:1/callback");
+        assert_eq!(json["oauth"]["scope"], "files:read files:write");
+        let back: McpServer = serde_json::from_value(json).unwrap();
+        assert_eq!(back, server);
     }
 }

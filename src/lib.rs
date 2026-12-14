@@ -29,7 +29,9 @@ pub mod oauth;
 pub use crate::lazy::{
     META_TOOLS, catalog, check_arguments, estimate_tokens, meta_tool_definitions, tool_schemas,
 };
-pub use crate::server::{McpServer, McpTool, McpToolAnnotations, McpTransport, ToolAccess};
+pub use crate::server::{
+    McpOauthClient, McpServer, McpTool, McpToolAnnotations, McpTransport, ToolAccess,
+};
 
 #[cfg(feature = "client")]
 pub use crate::client::{Client, ClientInfo, direct};

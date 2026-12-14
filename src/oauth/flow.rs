@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::client::ClientInfo;
 use crate::error::Error;
 use crate::refusal;
-use crate::server::{McpServer, McpTransport};
+use crate::server::{McpOauthClient, McpServer, McpTransport};
 
 use super::protocol::{
     AuthServerMetadata, Challenge, McpCredentials, Pkce, Registration, ResourceMetadata,
@@ -64,6 +64,12 @@ pub struct Authorization {
 
 /// Start the OAuth flow for one HTTP MCP server and return the URL the human
 /// opens in a browser.
+///
+/// The server's `oauth` settings override the arguments when set and not
+/// blank: a registered `redirect_uri` replaces `redirect` (the caller must
+/// listen on it), a registered `client_id` skips dynamic client registration
+/// (a server without a registration endpoint is then accepted), and a
+/// configured `scope` replaces the scopes the server announces.
 pub fn begin(
     server: &McpServer,
     redirect: &str,
@@ -79,37 +85,34 @@ pub fn begin(
         .ok_or("mcp http: no url")?;
 
     let refused = request_challenge(server, url, info)?;
-    let (resource_metadata, as_metadata, registration) =
-        discover_and_register(&refused.challenge, url, redirect, info)
+    let oauth = server.oauth.as_ref();
+    let configured_redirect = configured(oauth.and_then(|oauth| oauth.redirect_uri.as_deref()));
+    let redirect = configured_redirect.as_deref().unwrap_or(redirect);
+    let (resource_metadata, as_metadata, client) =
+        discover(&refused.challenge, url, redirect, oauth, info)
             .map_err(|error| with_server_answer(&error, &refused.detail))?;
     let pkce = random_pkce()?;
     let state = random_state()?;
+    let scope = requested_scope(oauth, &refused.challenge, &resource_metadata);
 
     let pending = Pending {
         verifier: pkce.verifier.clone(),
         redirect: redirect.to_string(),
-        client_id: registration.client_id.clone(),
-        client_secret: registration.client_secret.clone(),
+        client_id: client.client_id.clone(),
+        client_secret: client.client_secret.clone(),
         token_endpoint: as_metadata.token_endpoint.clone(),
         resource: resource_metadata.resource.clone(),
     };
 
-    let mut params: Vec<(&str, &str)> = vec![
-        ("response_type", "code"),
-        ("client_id", registration.client_id.as_str()),
-        ("redirect_uri", redirect),
-        ("code_challenge", pkce.challenge.as_str()),
-        ("code_challenge_method", "S256"),
-        ("state", state.as_str()),
-    ];
-    if let Some(resource) = &resource_metadata.resource {
-        params.push(("resource", resource));
-    }
-    if let Some(scope) = &refused.challenge.scope {
-        params.push(("scope", scope));
-    }
-
-    let url = authorize_url(&as_metadata.authorization_endpoint, &params);
+    let url = authorize(
+        &as_metadata.authorization_endpoint,
+        &client,
+        redirect,
+        &pkce,
+        &state,
+        resource_metadata.resource.as_deref(),
+        scope.as_deref(),
+    );
     Ok(Authorization {
         url,
         state,
@@ -167,20 +170,79 @@ pub fn refresh(credentials: &McpCredentials) -> Result<McpCredentials, Error> {
 }
 
 /// Everything between the 401 and the browser redirect.
-fn discover_and_register(
+fn discover(
     challenge: &Challenge,
     url: &str,
     redirect: &str,
+    oauth: Option<&McpOauthClient>,
     info: &ClientInfo,
 ) -> Result<(ResourceMetadata, AuthServerMetadata, Registration), Error> {
     let (resource_metadata, issuer) = get_resource_metadata(challenge, url)?;
     let as_metadata = get_auth_server_metadata(&issuer)?;
-    let registration_endpoint = as_metadata
-        .registration_endpoint
-        .as_deref()
-        .ok_or("this server does not support dynamic client registration")?;
-    let registration = register(registration_endpoint, redirect, info)?;
-    Ok((resource_metadata, as_metadata, registration))
+    let client = match configured(oauth.and_then(|oauth| oauth.client_id.as_deref())) {
+        Some(client_id) => Registration {
+            client_id,
+            client_secret: None,
+        },
+        None => {
+            let endpoint = as_metadata
+                .registration_endpoint
+                .as_deref()
+                .ok_or("this server does not support dynamic client registration")?;
+            register(endpoint, redirect, info)?
+        }
+    };
+    Ok((resource_metadata, as_metadata, client))
+}
+
+/// A configured value counts as absent when it is blank.
+fn configured(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The scopes to request: the configured ones, else those the challenge
+/// announces, else those the resource metadata supports.
+fn requested_scope(
+    oauth: Option<&McpOauthClient>,
+    challenge: &Challenge,
+    resource_metadata: &ResourceMetadata,
+) -> Option<String> {
+    configured(oauth.and_then(|oauth| oauth.scope.as_deref()))
+        .or_else(|| challenge.scope.clone())
+        .or_else(|| {
+            let scopes = resource_metadata.scopes_supported.as_ref()?.join(" ");
+            (!scopes.is_empty()).then_some(scopes)
+        })
+}
+
+/// The URL the human opens: the authorize endpoint with the flow's parameters.
+fn authorize(
+    endpoint: &str,
+    client: &Registration,
+    redirect: &str,
+    pkce: &Pkce,
+    state: &str,
+    resource: Option<&str>,
+    scope: Option<&str>,
+) -> String {
+    let mut params: Vec<(&str, &str)> = vec![
+        ("response_type", "code"),
+        ("client_id", client.client_id.as_str()),
+        ("redirect_uri", redirect),
+        ("code_challenge", pkce.challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+    ];
+    if let Some(resource) = resource {
+        params.push(("resource", resource));
+    }
+    if let Some(scope) = scope {
+        params.push(("scope", scope));
+    }
+    authorize_url(endpoint, &params)
 }
 
 /// A server that cannot be authorized through this flow may say in its 401 what

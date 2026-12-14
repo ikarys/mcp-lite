@@ -82,19 +82,35 @@ pub(crate) fn resource_metadata_urls(announced: Option<&str>, server_url: &str) 
     urls
 }
 
-/// The two well-known authorization-server metadata URLs, in fallback order.
-pub(crate) fn well_known_as_urls(issuer: &str) -> [String; 2] {
+/// The authorization-server metadata URLs to try, in order. RFC 8414 §3.1
+/// inserts the well-known segment before the issuer's path; OpenID Connect
+/// appends it to the issuer. The last two are what earlier versions tried.
+pub(crate) fn well_known_as_urls(issuer: &str) -> Vec<String> {
+    const RFC8414: &str = "/.well-known/oauth-authorization-server";
+    const OIDC: &str = "/.well-known/openid-configuration";
     let issuer = issuer.trim_end_matches('/');
-    [
-        format!("{issuer}/.well-known/oauth-authorization-server"),
-        format!("{issuer}/.well-known/openid-configuration"),
-    ]
+    let mut urls = Vec::new();
+    let mut push = |url: String| {
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
+    if let Some(origin) = origin_of(issuer) {
+        let path = &issuer[origin.len()..];
+        push(format!("{origin}{RFC8414}{path}"));
+        push(format!("{origin}{OIDC}{path}"));
+    }
+    push(format!("{issuer}{OIDC}"));
+    push(format!("{issuer}{RFC8414}"));
+    urls
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ResourceMetadata {
     pub resource: Option<String>,
     pub authorization_servers: Vec<String>,
+    /// Optional: some servers send `null`, which must not fail the discovery.
+    pub scopes_supported: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -362,12 +378,24 @@ mod tests {
     fn well_known_as_urls_trims_a_trailing_slash() {
         let urls = well_known_as_urls("https://id.example/");
         assert_eq!(
-            urls[0],
-            "https://id.example/.well-known/oauth-authorization-server"
+            urls,
+            [
+                "https://id.example/.well-known/oauth-authorization-server",
+                "https://id.example/.well-known/openid-configuration",
+            ]
         );
+    }
+
+    #[test]
+    fn well_known_as_urls_inserts_the_segment_before_the_issuer_path() {
         assert_eq!(
-            urls[1],
-            "https://id.example/.well-known/openid-configuration"
+            well_known_as_urls("https://h/mcp/api"),
+            [
+                "https://h/.well-known/oauth-authorization-server/mcp/api",
+                "https://h/.well-known/openid-configuration/mcp/api",
+                "https://h/mcp/api/.well-known/openid-configuration",
+                "https://h/mcp/api/.well-known/oauth-authorization-server",
+            ]
         );
     }
 

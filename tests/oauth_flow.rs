@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use mcp_lite::oauth::{McpCredentials, begin, finish, refresh};
-use mcp_lite::{ClientInfo, McpServer, McpTransport};
+use mcp_lite::{ClientInfo, McpOauthClient, McpServer, McpTransport};
 
 struct TestServer {
     base: String,
@@ -463,4 +463,145 @@ fn a_refusal_other_than_401_is_reported() {
         error.to_string(),
         "mcp gateway: the server did not return a 401 challenge (status 400 Bad Request): body: unknown route"
     );
+}
+
+#[test]
+fn an_issuer_with_a_path_is_discovered() {
+    let server = start_server(|method, path, base| match (method, path) {
+        ("POST", "/mcp/api") => (
+            401,
+            "{}".to_string(),
+            vec![(
+                "WWW-Authenticate".to_string(),
+                format!(
+                    "Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp/api\""
+                ),
+            )],
+        ),
+        ("GET", "/.well-known/oauth-protected-resource/mcp/api") => (
+            200,
+            format!(
+                r#"{{"resource":"{base}/mcp/api","authorization_servers":["{base}/mcp/api"],"scopes_supported":null}}"#
+            ),
+            vec![],
+        ),
+        ("GET", "/.well-known/oauth-authorization-server/mcp/api") => (
+            200,
+            format!(
+                r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register"}}"#
+            ),
+            vec![],
+        ),
+        ("POST", "/register") => (200, r#"{"client_id":"c"}"#.to_string(), vec![]),
+        _ => (401, "{}".to_string(), vec![]),
+    });
+
+    let mcp_server = http_server("api", &format!("{}/mcp/api", server.base));
+    let authorization = begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap();
+
+    assert!(
+        authorization
+            .url
+            .starts_with(&format!("{}/authorize", server.base))
+    );
+    assert!(authorization.url.contains("client_id=c"));
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|(method, path, _)| method == "GET"
+                && path == "/.well-known/oauth-authorization-server/mcp/api")
+    );
+}
+
+#[test]
+fn announced_scopes_are_requested_when_the_challenge_names_none() {
+    let server = start_server(|method, path, base| match (method, path) {
+        ("POST", "/mcp") => (401, "{}".to_string(), vec![]),
+        ("GET", "/.well-known/oauth-protected-resource") => (
+            200,
+            format!(
+                r#"{{"resource":"{base}/mcp","authorization_servers":["{base}"],"scopes_supported":["files:read","files:write"]}}"#
+            ),
+            vec![],
+        ),
+        ("GET", "/.well-known/oauth-authorization-server") => (
+            200,
+            format!(
+                r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register"}}"#
+            ),
+            vec![],
+        ),
+        ("POST", "/register") => (200, r#"{"client_id":"c"}"#.to_string(), vec![]),
+        _ => (404, "{}".to_string(), vec![]),
+    });
+
+    let mcp_server = http_server("mcp", &format!("{}/mcp", server.base));
+    let authorization = begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap();
+    assert!(
+        authorization
+            .url
+            .contains("scope=files%3Aread%20files%3Awrite")
+    );
+}
+
+#[test]
+fn a_registered_client_is_used_without_registration() {
+    let server = start_server(|method, path, base| match (method, path) {
+        ("POST", "/mcp") => (401, "{}".to_string(), vec![]),
+        ("GET", "/.well-known/oauth-protected-resource") => (
+            200,
+            format!(r#"{{"resource":"{base}/mcp","authorization_servers":["{base}"]}}"#),
+            vec![],
+        ),
+        ("GET", "/.well-known/oauth-authorization-server") => (
+            200,
+            format!(
+                r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
+            ),
+            vec![],
+        ),
+        ("POST", "/token") => (
+            200,
+            r#"{"access_token":"access-token"}"#.to_string(),
+            vec![],
+        ),
+        _ => (404, "{}".to_string(), vec![]),
+    });
+
+    let mcp_server = McpServer {
+        oauth: Some(McpOauthClient {
+            client_id: Some("registered-client".into()),
+            redirect_uri: Some("http://127.0.0.1:2/callback".into()),
+            scope: Some("files:read".into()),
+        }),
+        ..http_server("mcp", &format!("{}/mcp", server.base))
+    };
+    let authorization = begin(&mcp_server, "http://127.0.0.1:1/callback", &client_info()).unwrap();
+
+    assert!(authorization.url.contains("client_id=registered-client"));
+    assert!(
+        authorization
+            .url
+            .contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A2%2Fcallback")
+    );
+    assert!(authorization.url.contains("scope=files%3Aread"));
+
+    let credentials = finish(authorization.pending, "the-code").unwrap();
+    assert_eq!(credentials.client_id, "registered-client");
+
+    let requests = server.requests();
+    assert!(
+        !requests
+            .iter()
+            .any(|(method, path, _)| method == "POST" && path == "/register")
+    );
+    let token_body = requests
+        .iter()
+        .find(|(method, path, _)| method == "POST" && path == "/token")
+        .unwrap()
+        .2
+        .clone();
+    assert!(token_body.contains("client_id=registered-client"));
+    assert!(token_body.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A2%2Fcallback"));
 }

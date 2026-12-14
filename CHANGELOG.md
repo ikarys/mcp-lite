@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+### Breaking
+
+- `McpServer` has a new public field `oauth`. Struct literals without `..Default::default()` must add it; stored JSON is unchanged without it.
+
+### Added
+
+- `McpOauthClient`, set on `McpServer::oauth`: the OAuth client a human registered beforehand with the server's authorization server. `clientId` skips dynamic client registration, `redirectUri` replaces the redirect passed to `oauth::begin`, `scope` replaces the scopes the server announces.
+
+### Fixed
+
+- OAuth discovery follows RFC 8414 §3.1 for an issuer with a path: the metadata of `https://h/mcp/api` is looked up at `https://h/.well-known/oauth-authorization-server/mcp/api`.
+- The scopes a server announces in its resource metadata are now requested when the challenge names none.
+
 ## 0.2.0
 
 ### Breaking
