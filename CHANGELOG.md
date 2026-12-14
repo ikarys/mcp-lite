@@ -16,6 +16,10 @@
 - When discovery or registration fails, the error of `oauth::begin` ends with what the server's 401 said; when no resource metadata is usable, it also lists the URLs tried.
 - A refusal other than 401 keeps an excerpt of its body in `Error::Failed`.
 
+### Security
+
+- Require `serde_json` 1.0.157 or later: earlier versions can overflow the stack on untrusted JSON (RUSTSEC-2026-0650), and this crate parses what servers send.
+
 ## 0.1.0
 
 - First release, extracted from fennec.
