@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::error::Error;
+use crate::refusal;
 use crate::server::{McpServer, McpTool, McpTransport};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -343,7 +344,9 @@ fn http_post(
         .map_err(|error| format!("mcp http: {error}"))?;
     let status = response.status().as_u16();
     if status == 401 {
-        return Err(Error::Unauthorized);
+        return Err(Error::Unauthorized {
+            detail: refusal::detail(response),
+        });
     }
     if let Some(session) = response
         .headers()
@@ -363,7 +366,11 @@ fn http_post(
         .read_to_string()
         .map_err(|error| format!("mcp http body: {error}"))?;
     if !(200..300).contains(&status) && !text.contains("\"jsonrpc\"") {
-        return Err(Error::Failed(format!("mcp http: status {status}")));
+        let body = refusal::excerpt(&text);
+        let separator = if body.is_empty() { "" } else { ": " };
+        return Err(Error::Failed(format!(
+            "mcp http: status {status}{separator}{body}"
+        )));
     }
     Ok(HttpReply {
         status,

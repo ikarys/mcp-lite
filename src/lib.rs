@@ -20,6 +20,8 @@ mod server;
 mod client;
 #[cfg(feature = "client")]
 mod error;
+#[cfg(feature = "client")]
+mod refusal;
 
 #[cfg(feature = "oauth")]
 pub mod oauth;

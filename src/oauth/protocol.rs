@@ -45,10 +45,41 @@ pub(crate) fn parse_www_authenticate(header: &str) -> Challenge {
     out
 }
 
-/// The protected-resource metadata URL for an MCP server URL.
+const RESOURCE_WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
+
+/// The protected-resource metadata URL for an MCP server URL: RFC 9728 §3.1
+/// inserts the well-known segment between the host and the path and query.
 pub(crate) fn well_known_resource_url(server_url: &str) -> Option<String> {
     let origin = origin_of(server_url)?;
-    Some(format!("{origin}/.well-known/oauth-protected-resource"))
+    let resource = server_url[origin.len()..]
+        .split('#')
+        .next()
+        .unwrap_or_default();
+    // Only a slash that directly ends the host is dropped, not a trailing one.
+    let suffix = match resource.strip_prefix('/') {
+        Some(rest) if rest.is_empty() || rest.starts_with('?') => rest,
+        _ => resource,
+    };
+    Some(format!("{origin}{RESOURCE_WELL_KNOWN}{suffix}"))
+}
+
+/// The protected-resource metadata URLs to try, in order: the one the server
+/// announced, the RFC 9728 one, then the origin root, where some deployments
+/// publish their only document.
+pub(crate) fn resource_metadata_urls(announced: Option<&str>, server_url: &str) -> Vec<String> {
+    let root = origin_of(server_url).map(|origin| format!("{origin}{RESOURCE_WELL_KNOWN}"));
+    let candidates = [
+        announced.map(str::to_string),
+        well_known_resource_url(server_url),
+        root,
+    ];
+    let mut urls = Vec::new();
+    for url in candidates.into_iter().flatten() {
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
+    urls
 }
 
 /// The two well-known authorization-server metadata URLs, in fallback order.
@@ -278,16 +309,53 @@ mod tests {
     }
 
     #[test]
-    fn well_known_urls_use_the_origin() {
-        assert_eq!(
-            well_known_resource_url("https://mcp.notion.com/mcp").as_deref(),
-            Some("https://mcp.notion.com/.well-known/oauth-protected-resource")
-        );
-        assert_eq!(
-            well_known_resource_url("http://127.0.0.1:8443/mcp?x=1").as_deref(),
-            Some("http://127.0.0.1:8443/.well-known/oauth-protected-resource")
-        );
+    fn well_known_resource_url_inserts_the_segment_before_the_path() {
+        let cases = [
+            (
+                "https://h",
+                "https://h/.well-known/oauth-protected-resource",
+            ),
+            (
+                "https://h/",
+                "https://h/.well-known/oauth-protected-resource",
+            ),
+            (
+                "https://h/mcp/gitlab",
+                "https://h/.well-known/oauth-protected-resource/mcp/gitlab",
+            ),
+            (
+                "https://h/mcp/",
+                "https://h/.well-known/oauth-protected-resource/mcp/",
+            ),
+            (
+                "http://127.0.0.1:8443/mcp?x=1#top",
+                "http://127.0.0.1:8443/.well-known/oauth-protected-resource/mcp?x=1",
+            ),
+            (
+                "https://h/?x=1",
+                "https://h/.well-known/oauth-protected-resource?x=1",
+            ),
+        ];
+        for (server, metadata) in cases {
+            assert_eq!(well_known_resource_url(server).as_deref(), Some(metadata));
+        }
         assert_eq!(well_known_resource_url("not-a-url"), None);
+    }
+
+    #[test]
+    fn resource_metadata_urls_are_ordered_and_distinct() {
+        let suffixed = "https://h/.well-known/oauth-protected-resource/mcp";
+        let root = "https://h/.well-known/oauth-protected-resource";
+        assert_eq!(
+            resource_metadata_urls(Some("https://h/custom"), "https://h/mcp"),
+            ["https://h/custom", suffixed, root]
+        );
+        assert_eq!(
+            resource_metadata_urls(Some(root), "https://h/mcp"),
+            [root, suffixed]
+        );
+        assert_eq!(resource_metadata_urls(None, "https://h/"), [root]);
+        assert!(resource_metadata_urls(None, "not-a-url").is_empty());
     }
 
     #[test]

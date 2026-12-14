@@ -17,6 +17,9 @@ The classes relevant to this kind of software, from the OWASP Top 10, the CWE To
 | Hostile server loops or floods tool listing | `src/client.rs` | `src/client.rs::a_repeated_tools_list_cursor_errors` |
 | Hanging server | `src/client.rs` | `src/client.rs::a_hanging_stdio_server_times_out` |
 | Binary or huge content in model input | `src/client.rs` | `src/client.rs::tool_text_renders_non_text_content_parts` |
+| Hostile refusal floods or spoofs the UI (CWE-400, CWE-150) | `src/refusal.rs` | `src/refusal.rs::a_flooding_401_is_bounded`, `src/refusal.rs::excerpt_neutralizes_terminal_escapes_and_bidi_overrides` |
+| API key in the server URL leaks in a discovery error (CWE-209) | `src/oauth/flow.rs` | `tests/oauth_flow.rs::a_bare_401_without_metadata_says_so_and_invents_no_url` |
+| Resource metadata for another resource (RFC 9728 §3.3) | `src/oauth/flow.rs` | known gap: the `resource` value is not compared with the server URL |
 | Secrets in logs (`Debug`) | `src/oauth/protocol.rs`, `src/oauth/flow.rs` | `src/oauth/protocol.rs::mcp_credentials_debug_redacts_secret_fields`, `src/oauth/flow.rs::pending_debug_hides_the_verifier` |
 | OAuth code interception | `src/oauth/protocol.rs` | PKCE S256; `src/oauth/protocol.rs::pkce_matches_rfc_7636_appendix_b` |
 | Token sent to wrong header/override | `src/client.rs` | `src/client.rs::a_token_overrides_a_manual_authorization_header_in_any_case`, `src/client.rs::an_empty_token_sends_no_authorization_header` |
@@ -33,6 +36,8 @@ Each claim this project makes about its security points to the test that proves 
 | Tool listing stops when the server repeats a cursor | `src/client.rs::a_repeated_tools_list_cursor_errors` |
 | A hanging stdio server times out | `src/client.rs::a_hanging_stdio_server_times_out` |
 | Non-text content parts are rendered as text in tool output | `src/client.rs::tool_text_renders_non_text_content_parts` |
+| A 401 detail is bounded | `src/refusal.rs::a_flooding_401_is_bounded` |
+| A 401 detail holds no control or bidirectional override character | `src/refusal.rs::excerpt_neutralizes_terminal_escapes_and_bidi_overrides` |
 | `McpCredentials` `Debug` redacts secret fields | `src/oauth/protocol.rs::mcp_credentials_debug_redacts_secret_fields` |
 | `Pending` `Debug` hides the PKCE verifier | `src/oauth/flow.rs::pending_debug_hides_the_verifier` |
 | PKCE verifier and challenge match RFC 7636 Appendix B | `src/oauth/protocol.rs::pkce_matches_rfc_7636_appendix_b` |
